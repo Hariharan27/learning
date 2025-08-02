@@ -1,0 +1,366 @@
+version: '3.8'
+
+services:
+  # ========================================
+  # DATABASES
+  # ========================================
+  
+  # User Service Database
+  user-service-db:
+    image: postgres:15-alpine
+    container_name: user-service-db
+    environment:
+      POSTGRES_DB: user_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - user_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/user-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # Product Service Database
+  product-service-db:
+    image: postgres:15-alpine
+    container_name: product-service-db
+    environment:
+      POSTGRES_DB: product_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - product_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/product-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # Inventory Service Database
+  inventory-service-db:
+    image: postgres:15-alpine
+    container_name: inventory-service-db
+    environment:
+      POSTGRES_DB: inventory_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5434:5432"
+    volumes:
+      - inventory_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/inventory-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # Order Service Database
+  order-service-db:
+    image: postgres:15-alpine
+    container_name: order-service-db
+    environment:
+      POSTGRES_DB: order_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5435:5432"
+    volumes:
+      - order_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/order-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # Notification Service Database
+  notification-service-db:
+    image: postgres:15-alpine
+    container_name: notification-service-db
+    environment:
+      POSTGRES_DB: notification_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5436:5432"
+    volumes:
+      - notification_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/notification-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # Analytics Service Database
+  analytics-service-db:
+    image: postgres:15-alpine
+    container_name: analytics-service-db
+    environment:
+      POSTGRES_DB: analytics_service_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_pass
+    ports:
+      - "5437:5432"
+    volumes:
+      - analytics_service_data:/var/lib/postgresql/data
+      - ./databases/init-scripts/analytics-service-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - inventory-network
+
+  # ========================================
+  # MESSAGE QUEUE
+  # ========================================
+  
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - inventory-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9101:9101"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_JMX_PORT: 9101
+      KAFKA_JMX_HOSTNAME: localhost
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - inventory-network
+
+  # ========================================
+  # SERVICE DISCOVERY
+  # ========================================
+  
+  eureka-server:
+    image: inventory-management-system/eureka-server:latest
+    container_name: eureka-server
+    ports:
+      - "8761:8761"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+    networks:
+      - inventory-network
+    depends_on:
+      - user-service-db
+
+  # ========================================
+  # API GATEWAY
+  # ========================================
+  
+  api-gateway:
+    image: inventory-management-system/api-gateway:latest
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - inventory-network
+    depends_on:
+      - eureka-server
+      - user-service
+      - product-service
+      - inventory-service
+      - order-service
+      - notification-service
+      - analytics-service
+
+  # ========================================
+  # MICROSERVICES
+  # ========================================
+  
+  user-service:
+    image: inventory-management-system/user-service:latest
+    container_name: user-service
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://user-service-db:5432/user_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - user-service-db
+      - kafka
+      - eureka-server
+
+  product-service:
+    image: inventory-management-system/product-service:latest
+    container_name: product-service
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://product-service-db:5432/product_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - product-service-db
+      - kafka
+      - eureka-server
+
+  inventory-service:
+    image: inventory-management-system/inventory-service:latest
+    container_name: inventory-service
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://inventory-service-db:5432/inventory_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - inventory-service-db
+      - kafka
+      - eureka-server
+
+  order-service:
+    image: inventory-management-system/order-service:latest
+    container_name: order-service
+    ports:
+      - "8084:8084"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://order-service-db:5432/order_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - order-service-db
+      - kafka
+      - eureka-server
+
+  notification-service:
+    image: inventory-management-system/notification-service:latest
+    container_name: notification-service
+    ports:
+      - "8085:8085"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://notification-service-db:5432/notification_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - notification-service-db
+      - kafka
+      - eureka-server
+
+  analytics-service:
+    image: inventory-management-system/analytics-service:latest
+    container_name: analytics-service
+    ports:
+      - "8086:8086"
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_URL: jdbc:postgresql://analytics-service-db:5432/analytics_service_db
+      SPRING_DATASOURCE_USERNAME: inventory_user
+      SPRING_DATASOURCE_PASSWORD: inventory_pass
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    networks:
+      - inventory-network
+    depends_on:
+      - analytics-service-db
+      - kafka
+      - eureka-server
+
+  # ========================================
+  # FRONTEND
+  # ========================================
+  
+  inventory-ui:
+    image: inventory-management-system/inventory-ui:latest
+    container_name: inventory-ui
+    ports:
+      - "3000:3000"
+    environment:
+      REACT_APP_API_BASE_URL: http://localhost:8080
+      REACT_APP_WS_URL: ws://localhost:8080
+    networks:
+      - inventory-network
+    depends_on:
+      - api-gateway
+
+  # ========================================
+  # MONITORING
+  # ========================================
+  
+  # Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - inventory-network
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - inventory-network
+    depends_on:
+      - prometheus
+
+# ========================================
+# VOLUMES
+# ========================================
+volumes:
+  user_service_data:
+  product_service_data:
+  inventory_service_data:
+  order_service_data:
+  notification_service_data:
+  analytics_service_data:
+  kafka_data:
+  grafana_data:
+
+# ========================================
+# NETWORKS
+# ========================================
+networks:
+  inventory-network:
+    driver: bridge 
